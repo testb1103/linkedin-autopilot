@@ -1,0 +1,81 @@
+// Tiny LinkedIn Post Function
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const { text, imageUrl } = req.body;
+  const token = process.env.LINKEDIN_ACCESS_TOKEN;
+
+  if (!token || !text) {
+    return res.status(400).json({ error: 'Missing token or text' });
+  }
+
+  try {
+    // Get user profile
+    const profile = await fetch('https://api.linkedin.com/v2/people/~', {
+      headers: { 'Authorization': `Bearer ${token}` }
+    }).then(r => r.json());
+
+    const author = `urn:li:person:${profile.id}`;
+    let media = null;
+
+    // Handle image upload if provided
+    if (imageUrl) {
+      // Register upload
+      const upload = await fetch('https://api.linkedin.com/v2/assets?action=registerUpload', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          registerUploadRequest: {
+            recipes: ['urn:li:digitalmediaRecipe:feedshare-image'],
+            owner: author
+          }
+        })
+      }).then(r => r.json());
+
+      // Upload image
+      const imageData = await fetch(imageUrl).then(r => r.arrayBuffer());
+      await fetch(upload.value.uploadMechanism['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'].uploadUrl, {
+        method: 'PUT',
+        body: imageData
+      });
+
+      media = [{
+        status: 'READY',
+        media: upload.value.asset
+      }];
+    }
+
+    // Create post
+    const post = await fetch('https://api.linkedin.com/v2/ugcPosts', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        author,
+        lifecycleState: 'PUBLISHED',
+        specificContent: {
+          'com.linkedin.ugc.ShareContent': {
+            shareCommentary: { text },
+            shareMediaCategory: imageUrl ? 'IMAGE' : 'NONE',
+            ...(media && { media })
+          }
+        },
+        visibility: {
+          'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC'
+        }
+      })
+    }).then(r => r.json());
+
+    res.json({ success: true, postId: post.id });
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+}
